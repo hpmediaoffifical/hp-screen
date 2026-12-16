@@ -1,6 +1,6 @@
 [package]
 name = "hp-screen"
-version = "0.2.5"
+version = "0.2.6"
 description = "HP Screen - quay màn hình cho Windows 11"
 authors = ["Nguyễn Hoàng Phụng (HP Media)"]
 license = "MIT"
