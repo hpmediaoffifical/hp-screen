@@ -235,6 +235,8 @@ pub fn grab_frame(target: &Target) -> Result<image::RgbaImage, String> {
         fn on_closed(&mut self) {}
     }
 
+    // HP Screen's own windows are visible to captures the rest of the time (see `shell`).
+    let _hidden = crate::shell::hide_for_grab();
     let (tx, rx) = mpsc::channel();
     let session = start(target, Box::new(OneShot(Some(tx))), false, false)?;
     let image = rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "Không nhận được khung hình nào để chụp".to_string());
