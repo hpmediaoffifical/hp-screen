@@ -21,5 +21,6 @@ pub mod zoom;
 pub mod layout;
 pub mod subtitle;
 pub mod cursor;
+pub mod shield;
 pub mod snip;
 pub mod update;
