@@ -21,7 +21,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
 
 pub const MAIN: &str = "main";
 pub const CONTROL_BAR: &str = "control-bar";
@@ -133,8 +133,8 @@ fn remember_handle(slot: usize, window: &WebviewWindow) {
     }
 }
 
-/// Changes the shield and applies the result to the main window and the bar. Returns whether
-/// they went from visible to hidden, in which case a frame captured right now may still show them.
+/// Windows draws a window that is not shown as an empty white box when its capture exclusion
+/// is lifted, so such a window is left alone here and brought up to date by `show_shielded`.
 fn update_shield(change: impl FnOnce(&mut Shield)) -> bool {
     let mut shield = SHIELD.lock().unwrap_or_else(|e| e.into_inner());
     let before = shield.hidden();
@@ -143,27 +143,41 @@ fn update_shield(change: impl FnOnce(&mut Shield)) -> bool {
     if hidden == before {
         return false;
     }
-    #[cfg(debug_assertions)]
-    if std::env::var_os("HP_DEV_ALLOW_CAPTURE").is_some() {
-        return false;
-    }
     for slot in &OWN_WINDOWS {
-        let hwnd = slot.load(Ordering::SeqCst);
-        if hwnd != 0 {
-            // SAFETY: both windows live as long as the app; a stale handle only makes it fail.
-            unsafe {
-                let _ = SetWindowDisplayAffinity(HWND(hwnd as _), if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
-            }
+        let hwnd = HWND(slot.load(Ordering::SeqCst) as _);
+        // SAFETY: both windows live as long as the app; a missing handle counts as not shown.
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            set_excluded(hwnd, hidden);
         }
     }
     hidden
+}
+
+fn set_excluded(hwnd: HWND, excluded: bool) {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("HP_DEV_ALLOW_CAPTURE").is_some() {
+        return;
+    }
+    // SAFETY: a handle that is no longer valid only makes the call fail.
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd, if excluded { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+    }
+}
+
+pub fn show_shielded(window: &WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        let shield = SHIELD.lock().unwrap_or_else(|e| e.into_inner());
+        set_excluded(HWND(hwnd.0), shield.hidden());
+    }
+    let _ = window.show();
 }
 
 /// Keeps the main window and the bar out of the picture until it is dropped.
 pub struct GrabGuard(());
 
 pub fn hide_for_grab() -> GrabGuard {
-    if update_shield(Shield::grab_started) {
+    let just_hidden = update_shield(Shield::grab_started);
+    if just_hidden {
         // The desktop must be drawn again without the windows before it is captured.
         for _ in 0..2 {
             // SAFETY: no arguments; only waits for the compositor.
@@ -182,16 +196,8 @@ impl Drop for GrabGuard {
 /// Keeps a window out of every capture: it stays visible on screen but never in a recording
 /// or screenshot.
 pub fn exclude_from_capture(window: &WebviewWindow) {
-    // Development only: lets the author screenshot the UI to check it.
-    #[cfg(debug_assertions)]
-    if std::env::var_os("HP_DEV_ALLOW_CAPTURE").is_some() {
-        return;
-    }
     if let Ok(hwnd) = window.hwnd() {
-        // SAFETY: the handle belongs to a live window of this process.
-        unsafe {
-            let _ = SetWindowDisplayAffinity(HWND(hwnd.0), WDA_EXCLUDEFROMCAPTURE);
-        }
+        set_excluded(HWND(hwnd.0), true);
     }
 }
 
@@ -206,7 +212,7 @@ pub fn show_main(app: &AppHandle) {
         }
     }
     if let Some(main) = app.get_webview_window(MAIN) {
-        let _ = main.show();
+        show_shielded(&main);
         let _ = main.unminimize();
         let _ = main.set_focus();
     }
@@ -239,7 +245,7 @@ fn show_bar(app: &AppHandle) {
         if !BAR_PLACED.swap(true, Ordering::SeqCst) {
             place_bar(&bar);
         }
-        let _ = bar.show();
+        show_shielded(&bar);
     }
 }
 
@@ -309,7 +315,7 @@ pub fn sync_windows(app: &AppHandle, state: RecState) {
         }
         if MAIN_WAS_VISIBLE.swap(false, Ordering::SeqCst) && !webview_guard::is_dead() {
             if let Some(main) = &main {
-                let _ = main.show();
+                show_shielded(main);
                 let _ = main.unminimize();
             }
         }

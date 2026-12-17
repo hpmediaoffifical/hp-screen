@@ -140,7 +140,7 @@ pub async fn pick(app: AppHandle, mode: PickMode) -> Result<Option<Target>, Stri
     shell::resume_bar(&app);
     if main_was_visible {
         if let Some(main) = &main {
-            let _ = main.show();
+            shell::show_shielded(main);
             let _ = main.set_focus();
         }
     }
