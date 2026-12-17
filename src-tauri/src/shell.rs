@@ -1,22 +1,26 @@
 /*! © 2026 HP Media (hpvn.media) — HP Screen. Bảo lưu mọi quyền. HP không có đại lý khác, không hợp tác với đơn vị nào, mọi sao chép đều là vi phạm. */
 //! The app's presence on the desktop: tray icon, closing to the tray, and the compact bar.
 //!
-//! HP Screen's own windows are excluded from every capture, so the app never shows up in its
-//! own videos or screenshots even when it sits inside the recorded area.
+//! The main window and the bar are excluded from captures while HP Screen records or takes a
+//! picture, so the app never shows up in its own videos or screenshots. The rest of the time
+//! they are left alone: an excluded window is also invisible to remote control programs.
 //!
 //! The compact bar is one small always-on-top row that can be dragged anywhere. It holds the
 //! recording and screenshot controls, so the app can be used without the main window. It is
 //! shown while recording, and also whenever the user switches to "compact mode".
 use crate::commands::AppState;
 use crate::hotkeys::{self, HotkeyAction};
+use hp_core::shield::Shield;
 use hp_core::state::RecState;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
 
 pub const MAIN: &str = "main";
 pub const CONTROL_BAR: &str = "control-bar";
@@ -28,6 +32,11 @@ static COMPACT: AtomicBool = AtomicBool::new(false);
 static BAR_PLACED: AtomicBool = AtomicBool::new(false);
 /// The main window was on screen when a recording started, so it comes back afterwards.
 static MAIN_WAS_VISIBLE: AtomicBool = AtomicBool::new(false);
+/// Whether the main window and the bar are kept out of captures right now.
+static SHIELD: Mutex<Shield> = Mutex::new(Shield::new());
+/// Handles of the main window and the bar. Kept here because asking Tauri for them waits for
+/// the main thread, which may itself be waiting for `SHIELD`.
+static OWN_WINDOWS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 /// The bar was hidden for an overlay (area selection, capture-and-annotate) and comes back after.
 static BAR_SUSPENDED: AtomicBool = AtomicBool::new(false);
 
@@ -70,7 +79,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     .build(app)?;
 
     if let Some(main) = app.get_webview_window(MAIN) {
-        exclude_from_capture(&main);
+        remember_handle(0, &main);
         let window = main.clone();
         main.on_window_event(move |event| {
             // Closing the window keeps the app (and its hotkeys) alive in the tray.
@@ -81,13 +90,65 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         });
     }
     if let Some(bar) = app.get_webview_window(CONTROL_BAR) {
-        exclude_from_capture(&bar);
+        remember_handle(1, &bar);
     }
     #[cfg(debug_assertions)]
     if std::env::var_os("HP_DEV_START_COMPACT").is_some() {
         show_compact(app);
     }
     Ok(())
+}
+
+fn remember_handle(slot: usize, window: &WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        OWN_WINDOWS[slot].store(hwnd.0 as isize, Ordering::SeqCst);
+    }
+}
+
+/// Changes the shield and applies the result to the main window and the bar. Returns whether
+/// they went from visible to hidden, in which case a frame captured right now may still show them.
+fn update_shield(change: impl FnOnce(&mut Shield)) -> bool {
+    let mut shield = SHIELD.lock().unwrap_or_else(|e| e.into_inner());
+    let before = shield.hidden();
+    change(&mut shield);
+    let hidden = shield.hidden();
+    if hidden == before {
+        return false;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::var_os("HP_DEV_ALLOW_CAPTURE").is_some() {
+        return false;
+    }
+    for slot in &OWN_WINDOWS {
+        let hwnd = slot.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            // SAFETY: both windows live as long as the app; a stale handle only makes it fail.
+            unsafe {
+                let _ = SetWindowDisplayAffinity(HWND(hwnd as _), if hidden { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+            }
+        }
+    }
+    hidden
+}
+
+/// Keeps the main window and the bar out of the picture until it is dropped.
+pub struct GrabGuard(());
+
+pub fn hide_for_grab() -> GrabGuard {
+    if update_shield(Shield::grab_started) {
+        // The desktop must be drawn again without the windows before it is captured.
+        for _ in 0..2 {
+            // SAFETY: no arguments; only waits for the compositor.
+            let _ = unsafe { DwmFlush() };
+        }
+    }
+    GrabGuard(())
+}
+
+impl Drop for GrabGuard {
+    fn drop(&mut self) {
+        update_shield(Shield::grab_finished);
+    }
 }
 
 /// Keeps a window out of every capture: it stays visible on screen but never in a recording
@@ -196,6 +257,7 @@ pub fn sync_windows(app: &AppHandle, state: RecState) {
     if LAST.swap(active as u8, Ordering::SeqCst) == active as u8 {
         return;
     }
+    update_shield(|shield| shield.set_recording(active));
     let main = app.get_webview_window(MAIN);
     if active {
         if let Some(main) = &main {
