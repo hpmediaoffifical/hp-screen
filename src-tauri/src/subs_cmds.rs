@@ -24,6 +24,12 @@ pub struct AsrState {
     job: Mutex<Option<Arc<AtomicBool>>>,
 }
 
+impl AsrState {
+    pub fn busy(&self) -> bool {
+        self.job.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub struct ModelStatus {
     pub id: &'static str,

@@ -34,6 +34,7 @@ mod ocr;
 mod tess;
 mod scroll;
 mod updater;
+mod webview_guard;
 
 use commands::AppState;
 use hotkeys::HotkeyRegistry;

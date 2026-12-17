@@ -138,6 +138,7 @@ fn open_windows(app: &AppHandle, region: Rect, monitor: Rect) -> Result<(), Stri
         .resizable(false)
         .focused(false)
         .inner_size(560.0, 58.0)
+        .background_color(tauri::window::Color(0x0c, 0x0f, 0x16, 0xff))
         .visible(false)
         .build()
         .map_err(|e| format!("Không mở được thanh chụp cuộn: {e}"))?;

@@ -27,6 +27,12 @@ pub struct ExportState {
     running: Mutex<Option<Arc<AtomicBool>>>,
 }
 
+impl ExportState {
+    pub fn busy(&self) -> bool {
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
 #[derive(Serialize)]
 pub struct EditSession {
     pub info: VideoInfo,

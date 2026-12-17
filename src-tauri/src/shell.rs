@@ -10,6 +10,7 @@
 //! shown while recording, and also whenever the user switches to "compact mode".
 use crate::commands::AppState;
 use crate::hotkeys::{self, HotkeyAction};
+use crate::webview_guard::{self, View};
 use hp_core::shield::Shield;
 use hp_core::state::RecState;
 use std::sync::Mutex;
@@ -80,6 +81,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 
     if let Some(main) = app.get_webview_window(MAIN) {
         remember_handle(0, &main);
+        webview_guard::watch(&main);
         let window = main.clone();
         main.on_window_event(move |event| {
             // Closing the window keeps the app (and its hotkeys) alive in the tray.
@@ -91,12 +93,38 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     }
     if let Some(bar) = app.get_webview_window(CONTROL_BAR) {
         remember_handle(1, &bar);
+        webview_guard::watch(&bar);
+    }
+    match webview_guard::take_saved_view(app) {
+        Some(View::Compact(x, y)) => {
+            if let Some(bar) = app.get_webview_window(CONTROL_BAR) {
+                let _ = bar.set_position(PhysicalPosition::new(x, y));
+                BAR_PLACED.store(true, Ordering::SeqCst);
+            }
+            show_compact(app);
+        }
+        Some(View::Tray) => {
+            if let Some(main) = app.get_webview_window(MAIN) {
+                let _ = main.hide();
+            }
+        }
+        Some(View::Main) | None => {}
     }
     #[cfg(debug_assertions)]
     if std::env::var_os("HP_DEV_START_COMPACT").is_some() {
         show_compact(app);
     }
     Ok(())
+}
+
+/// What the user has on screen now, to be shown again after a restart.
+pub fn current_view(app: &AppHandle) -> View {
+    if COMPACT.load(Ordering::SeqCst) {
+        let position = app.get_webview_window(CONTROL_BAR).and_then(|bar| bar.outer_position().ok());
+        return position.map_or(View::Main, |p| View::Compact(p.x, p.y));
+    }
+    let visible = app.get_webview_window(MAIN).is_some_and(|w| w.is_visible().unwrap_or(false));
+    if visible || MAIN_WAS_VISIBLE.load(Ordering::SeqCst) { View::Main } else { View::Tray }
 }
 
 fn remember_handle(slot: usize, window: &WebviewWindow) {
@@ -168,6 +196,9 @@ pub fn exclude_from_capture(window: &WebviewWindow) {
 }
 
 pub fn show_main(app: &AppHandle) {
+    if webview_guard::is_dead() {
+        return;
+    }
     COMPACT.store(false, Ordering::SeqCst);
     if !is_session_active(app) {
         if let Some(bar) = app.get_webview_window(CONTROL_BAR) {
@@ -201,6 +232,9 @@ pub fn hide_compact(app: &AppHandle) {
 }
 
 fn show_bar(app: &AppHandle) {
+    if webview_guard::is_dead() {
+        return;
+    }
     if let Some(bar) = app.get_webview_window(CONTROL_BAR) {
         if !BAR_PLACED.swap(true, Ordering::SeqCst) {
             place_bar(&bar);
@@ -273,7 +307,7 @@ pub fn sync_windows(app: &AppHandle, state: RecState) {
                 let _ = bar.hide();
             }
         }
-        if MAIN_WAS_VISIBLE.swap(false, Ordering::SeqCst) {
+        if MAIN_WAS_VISIBLE.swap(false, Ordering::SeqCst) && !webview_guard::is_dead() {
             if let Some(main) = &main {
                 let _ = main.show();
                 let _ = main.unminimize();

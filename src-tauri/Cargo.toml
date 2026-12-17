@@ -1,6 +1,6 @@
 [package]
 name = "hp-screen"
-version = "0.2.6"
+version = "0.2.7"
 description = "HP Screen - quay màn hình cho Windows 11"
 authors = ["Nguyễn Hoàng Phụng (HP Media)"]
 license = "MIT"
@@ -40,6 +40,8 @@ sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Self-update from GitHub Releases (the Windows installer restarts the app itself).
 tauri-plugin-updater = "2"
+# To notice when the WebView2 processes behind the windows end (same version as Tauri's).
+webview2-com = "0.39"
 
 
 # Capture-and-annotate: window frames for snapping the selection, and Windows' own offline
